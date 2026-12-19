@@ -232,12 +232,34 @@ async function route(request, env) {
   }
   const userRoute=path.match(/^\/admin\/users\/(\d+)$/);
   if(userRoute&&method==="PATCH"){
-    await requireSession(request,env,true);const id=Number(userRoute[1]),u=await db.prepare("SELECT * FROM app_users WHERE id=?").bind(id).first();if(!u)throw fail("کاربر پیدا نشد.",404);
-    const sets=[],vals=[];if(typeof body.locked==="boolean"){sets.push("locked=?");vals.push(body.locked?1:0);}
-    if(body.serial!==undefined){if(!validSerial(body.serial))throw fail("سریال باید دقیقاً ۴ رقم باشد.");sets.push("serial=?");vals.push(String(body.serial));}
-    if(body.newId!==undefined){if(!/^\d+$/.test(String(body.newId))||Number(body.newId)<=0)throw fail("شناسه جدید معتبر نیست.");sets.push("id=?");vals.push(Number(body.newId));}
-    if(!sets.length)throw fail("تغییری ارسال نشده است.");sets.push("updated_at=?");vals.push(now());vals.push(id);
-    await db.prepare("UPDATE app_users SET "+sets.join(",")+" WHERE id=?").bind(...vals).run();return json({ok:true});
+    await requireSession(request,env,true);
+    const id=Number(userRoute[1]);
+    const u=await db.prepare("SELECT * FROM app_users WHERE id=?").bind(id).first();
+    if(!u)throw fail("کاربر پیدا نشد.",404);
+    const sets=[],vals=[];
+    if(typeof body.locked==="boolean"){sets.push("locked=?");vals.push(body.locked?1:0);}
+    let nextData;
+    if(body.serial!==undefined){
+      if(!validSerial(body.serial))throw fail("سریال باید دقیقاً ۴ رقم باشد.");
+      sets.push("serial=?");vals.push(String(body.serial));
+    }
+    if(body.newId!==undefined){
+      if(!/^\\d+$/.test(String(body.newId))||!Number.isSafeInteger(Number(body.newId))||Number(body.newId)<=0)throw fail("شناسه جدید معتبر نیست.");
+      const duplicate=await db.prepare("SELECT id FROM app_users WHERE id=? AND id<>?").bind(Number(body.newId),id).first();
+      if(duplicate)throw fail("این شناسه قبلاً استفاده شده است.",409);
+      sets.push("id=?");vals.push(Number(body.newId));
+      try{nextData=JSON.parse(u.data||"{}");}catch{nextData={};}
+      if(nextData.user){nextData.user.id=Number(body.newId);if(body.serial!==undefined)nextData.user.serial=String(body.serial);}
+    }else if(body.serial!==undefined){
+      try{nextData=JSON.parse(u.data||"{}");}catch{nextData={};}
+      if(nextData.user)nextData.user.serial=String(body.serial);
+    }
+    if(nextData!==undefined){sets.push("data=?");vals.push(JSON.stringify(nextData));}
+    if(!sets.length)throw fail("تغییری ارسال نشده است.");
+    sets.push("updated_at=?");vals.push(now());vals.push(id);
+    try{await db.prepare("UPDATE app_users SET "+sets.join(",")+" WHERE id=?").bind(...vals).run();}
+    catch(e){if(String(e.message).includes("UNIQUE"))throw fail("شناسه یا سریال واردشده قبلاً استفاده شده است.",409);throw e;}
+    return json({ok:true});
   }
   if(userRoute&&method==="DELETE"){await requireSession(request,env,true);await db.prepare("DELETE FROM app_users WHERE id=?").bind(Number(userRoute[1])).run();return json({ok:true});}
   if(path==="/security/verify-demo"&&method==="POST"||path==="/security/verify-reset"&&method==="POST"){
