@@ -1,0 +1,8 @@
+name = "deutschlernen-api"
+main = "worker/index.js"
+compatibility_date = "2026-12-19"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "deutschlernen-db"
+database_id = "2a016a58-9faa-45b3-a508-5dbef17c8093"
