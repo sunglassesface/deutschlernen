@@ -1,0 +1,11 @@
+name = "deutschlernen-api"
+main = "index.js"
+compatibility_date = "2026-12-19"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "deutschlernen-db"
+database_id = "PASTE_YOUR_D1_DATABASE_ID_HERE"
+
+[vars]
+# Set AUTH_SECRET and PASSWORD_PEPPER as encrypted Worker secrets, not here.
