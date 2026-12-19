@@ -31,7 +31,7 @@ function setSession(res, claims) {
   res.setHeader('Set-Cookie', `${COOKIE}=${sign({ ...claims, exp: Date.now() + SESSION_MS })}; HttpOnly;${secure} SameSite=Lax; Path=/; Max-Age=${Math.floor(SESSION_MS / 1000)}`);
 }
 function clearSession(res) {
-  const secure = process.env.NODE_ENV === 'production' ? ' Secure;' : '';
+  const secure = ' Secure;';
   res.setHeader('Set-Cookie', `${COOKIE}=; HttpOnly;${secure} SameSite=Lax; Path=/; Max-Age=0`);
 }
 function getSession(req) {
