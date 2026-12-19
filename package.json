@@ -3,9 +3,9 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "wrangler dev",
-    "deploy": "wrangler deploy",
-    "check": "node --check worker.js && node --check 'api/[...route].js'"
+    "dev": "wrangler dev --config worker/wrangler.toml",
+    "deploy": "wrangler deploy --config worker/wrangler.toml",
+    "check": "node --check worker/index.js && node --check 'api/[...route].js'"
   },
   "devDependencies": { "wrangler": "^4.0.0" }
 }
