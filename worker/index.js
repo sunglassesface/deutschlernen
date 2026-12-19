@@ -8,6 +8,14 @@ const now = () => new Date().toISOString();
 const validName = v => typeof v === "string" && v.trim().length > 0 && v.trim().length <= 80;
 const validSerial = v => /^\d{4}$/.test(String(v || ""));
 const userDto = u => ({ id: u.id, serial: String(u.serial), firstName: u.first_name, lastName: u.last_name, role: "user" });
+function constantTimeTextEquals(a, b) {
+  const left = new TextEncoder().encode(String(a ?? ""));
+  const right = new TextEncoder().encode(String(b ?? ""));
+  if (left.length !== right.length) return false;
+  let diff = 0;
+  for (let i = 0; i < left.length; i++) diff |= left[i] ^ right[i];
+  return diff === 0 && left.length > 0;
+}
 
 async function hmac(secret, value) {
   const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
@@ -37,6 +45,7 @@ async function readSession(request, secret) {
 const cookieHeader = token => `${COOKIE}=${token}; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=${SESSION_SECONDS}`;
 const clearCookie = `${COOKIE}=; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=0`;
 async function sessionResponse(data, claims, env, status=200) {
+  if (!env.AUTH_SECRET || new TextEncoder().encode(env.AUTH_SECRET).length < 32) throw fail("AUTH_SECRET باید حداقل ۳۲ بایت تصادفی باشد.", 500);
   return json(data, status, { "set-cookie": await signSession(claims, env.AUTH_SECRET).then(cookieHeader) });
 }
 async function getSetting(db, key) {
@@ -74,7 +83,7 @@ async function passwordMatches(password, stored, pepper) {
     const material = await crypto.subtle.importKey("raw", new TextEncoder().encode(String(password) + pepper), "PBKDF2", false, ["deriveBits"]);
     const bits = await crypto.subtle.deriveBits({ name: "PBKDF2", salt: unb64(saltText), iterations: rounds, hash: "SHA-256" }, material, 256);
     const actual = b64(new Uint8Array(bits));
-    return actual.length === hashText.length && actual === hashText;
+    return constantTimeTextEquals(actual, hashText);
   } catch { return false; }
 }
 function safeDemoConfig(value) {
@@ -146,6 +155,8 @@ async function route(request, env) {
     if(rec.status!=="approved" && (!/^\d{6}$/.test(String(body.code||""))||String(body.code)!==String(rec.code))) throw fail("کد تأیید اشتباه است یا مدیر هنوز درخواست را تأیید نکرده است.",401);
     let user;
     if(rec.mode==="register"){
+      const duplicateName=await db.prepare("SELECT id FROM app_users WHERE lower(trim(first_name))=lower(?) AND lower(trim(last_name))=lower(?)").bind(rec.first_name,rec.last_name).first();
+      if(duplicateName)throw fail("این نام و نام خانوادگی قبلاً ثبت شده است.",409);
       const demo=await demoConfig(db), initial={demoMode:demo.demoMode,demoOverrides:demo.demoOverrides,userCustomDemo:false};
       let inserted;
       for(let i=0;i<8;i++){
@@ -168,7 +179,7 @@ async function route(request, env) {
   if((path==="/auth/admin"||path==="/auth/admin-id")&&method==="POST"){
     if(path==="/auth/admin-id" && (String(body.id)!=="1"||String(body.serial)!=="8168")) throw fail("شناسه یا سریال مدیر نادرست است.",401);
     const stored=await getSetting(db,"admin_password_hash")||env.ADMIN_PASSWORD_HASH;
-    const valid=stored?await passwordMatches(body.password,stored,env.PASSWORD_PEPPER):String(body.password||"")===String(env.ADMIN_PASSWORD||"");
+    const valid=stored?await passwordMatches(body.password,stored,env.PASSWORD_PEPPER):constantTimeTextEquals(body.password||"",env.ADMIN_PASSWORD||"");
     if(!valid) throw fail("رمز مدیر اشتباه است.",401);
     if(path==="/auth/admin-id"){
       const admin=await db.prepare("SELECT id FROM app_users WHERE id=1 AND serial='8168' AND locked=0").first();
