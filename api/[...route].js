@@ -27,7 +27,7 @@ function verify(token) {
   } catch { return null; }
 }
 function setSession(res, claims) {
-  const secure = process.env.NODE_ENV === 'production' ? ' Secure;' : '';
+  const secure = ' Secure;';
   res.setHeader('Set-Cookie', `${COOKIE}=${sign({ ...claims, exp: Date.now() + SESSION_MS })}; HttpOnly;${secure} SameSite=Lax; Path=/; Max-Age=${Math.floor(SESSION_MS / 1000)}`);
 }
 function clearSession(res) {
@@ -382,7 +382,7 @@ export default async function handler(req, res) {
       const password = req.body?.password;
       if (typeof password !== 'string' || password.length < 1 || password.length > 256) throw fail('رمز مدیر را وارد کنید.', 401);
       const stored = await readSetting('admin_password_hash') || process.env.ADMIN_PASSWORD_HASH;
-      const valid = stored ? passwordMatches(password, stored) : constantTimeTextEquals(password, process.env.ADMIN_PASSWORD);
+      const valid = stored ? await passwordMatches(password, stored) : constantTimeTextEquals(password, process.env.ADMIN_PASSWORD);
       if (!valid) throw fail('رمز مدیر اشتباه است.', 401);
       setSession(res, { role: 'admin', uid: 0 });
       return json(res, 200, { user: { id: -1, firstName: 'Administrator', lastName: '', role: 'admin' }, state: {} });
@@ -560,7 +560,7 @@ export default async function handler(req, res) {
     if (path === '/security/verify-reset' && req.method === 'POST') {
       await requireSession(req);
       const stored = await readSetting('reset_password_hash') || process.env.RESET_PASSWORD_HASH;
-      if (!stored || !passwordMatches(req.body?.password || '', stored)) throw fail('رمز بازنشانی اشتباه است یا هنوز توسط مدیر تنظیم نشده است.', 401);
+      if (!stored || !(await passwordMatches(req.body?.password || '', stored))) throw fail('رمز بازنشانی اشتباه است یا هنوز توسط مدیر تنظیم نشده است.', 401);
       return json(res, 200, { ok: true });
     }
 
