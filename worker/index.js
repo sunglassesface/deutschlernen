@@ -10,7 +10,7 @@ const validSerial = v => /^\d{4}$/.test(String(v || ""));
 const userDto = u => ({ id: u.id, serial: String(u.serial), firstName: u.first_name, lastName: u.last_name, role: "user" });
 
 async function hmac(secret, value) {
-  const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign", "verify"]);
+  const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
   return new Uint8Array(await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(value)));
 }
 const b64 = bytes => btoa(String.fromCharCode(...bytes)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
@@ -21,17 +21,17 @@ async function signSession(claims, secret) {
 }
 async function readSession(request, secret) {
   try {
+    if (!secret) return null;
     const cookie = request.headers.get("cookie") || "";
     const token = cookie.split(";").map(x => x.trim()).find(x => x.startsWith(COOKIE + "="))?.slice(COOKIE.length + 1);
     if (!token) return null;
-    const [body, signature] = token.split(".");
-    const expected = await hmac(secret, body);
-    const actual = unb64(signature);
-    if (actual.length !== expected.length || !await crypto.subtle.verify("HMAC",
-      await crypto.subtle.importKey("raw", new TextEncoder().encode(secret), {name:"HMAC",hash:"SHA-256"}, false, ["verify"]),
-      actual, new TextEncoder().encode(body))) return null;
+    const parts = token.split(".");
+    if (parts.length !== 2) return null;
+    const [body, signature] = parts;
+    const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["verify"]);
+    if (!await crypto.subtle.verify("HMAC", key, unb64(signature), new TextEncoder().encode(body))) return null;
     const claims = JSON.parse(new TextDecoder().decode(unb64(body)));
-    return claims.exp > Math.floor(Date.now()/1000) ? claims : null;
+    return Number.isFinite(claims.exp) && claims.exp > Math.floor(Date.now() / 1000) ? claims : null;
   } catch { return null; }
 }
 const cookieHeader = token => `${COOKIE}=${token}; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=${SESSION_SECONDS}`;
@@ -59,14 +59,23 @@ async function requireSession(request, env, admin=false) {
   return claims;
 }
 async function passwordHash(password, pepper) {
-  const material = await crypto.subtle.importKey("raw", new TextEncoder().encode(String(password)+pepper), "PBKDF2", false, ["deriveBits"]);
-  const bits = await crypto.subtle.deriveBits({name:"PBKDF2",salt:new TextEncoder().encode("deutschlernen-password-v1"),iterations:210000,hash:"SHA-256"},material,256);
-  return b64(new Uint8Array(bits));
+  if (!pepper) throw fail("تنظیم PASSWORD_PEPPER در Worker انجام نشده است.", 500);
+  const salt = crypto.getRandomValues(new Uint8Array(16));
+  const material = await crypto.subtle.importKey("raw", new TextEncoder().encode(String(password) + pepper), "PBKDF2", false, ["deriveBits"]);
+  const bits = await crypto.subtle.deriveBits({ name: "PBKDF2", salt, iterations: 310000, hash: "SHA-256" }, material, 256);
+  return "pbkdf2$310000$" + b64(salt) + "$" + b64(new Uint8Array(bits));
 }
 async function passwordMatches(password, stored, pepper) {
-  if (!stored || !pepper) return false;
-  const a = await passwordHash(password, pepper);
-  return a.length === stored.length && a === stored;
+  try {
+    if (!stored || !pepper) return false;
+    const [scheme, roundsText, saltText, hashText] = String(stored).split("$");
+    const rounds = Number(roundsText);
+    if (scheme !== "pbkdf2" || !Number.isInteger(rounds) || rounds < 100000 || rounds > 1000000 || !saltText || !hashText) return false;
+    const material = await crypto.subtle.importKey("raw", new TextEncoder().encode(String(password) + pepper), "PBKDF2", false, ["deriveBits"]);
+    const bits = await crypto.subtle.deriveBits({ name: "PBKDF2", salt: unb64(saltText), iterations: rounds, hash: "SHA-256" }, material, 256);
+    const actual = b64(new Uint8Array(bits));
+    return actual.length === hashText.length && actual === hashText;
+  } catch { return false; }
 }
 function safeDemoConfig(value) {
   const src = value && typeof value === "object" ? value : {};
@@ -86,10 +95,12 @@ async function bodyJson(request) {
   try { return JSON.parse(text); } catch { throw fail("بدنه درخواست JSON معتبر نیست."); }
 }
 function checkOrigin(request) {
-  const origin=request.headers.get("origin");
+  const origin = request.headers.get("origin");
   if (!origin) return;
-  const url=new URL(request.url);
-  if (new URL(origin).host !== url.host) throw fail("درخواست از مبدأ نامعتبر رد شد.",403);
+  let originUrl;
+  try { originUrl = new URL(origin); } catch { throw fail("مبدأ درخواست نامعتبر است.", 403); }
+  const requestUrl = new URL(request.url);
+  if (originUrl.origin !== requestUrl.origin) throw fail("درخواست از مبدأ نامعتبر رد شد.", 403);
 }
 async function route(request, env) {
   if (!env.DB) throw fail("Binding دیتابیس با نام DB متصل نیست.",500);
@@ -124,10 +135,12 @@ async function route(request, env) {
     return json({requestId,message:"درخواست کد تأیید برای مدیر ارسال شد."},201);
   }
   if(path==="/auth/cancel-code"&&method==="POST"){
-    await db.prepare("DELETE FROM verification_requests WHERE id=?").bind(String(body.requestId||"")).run();
+    if (!/^[a-f0-9]{36}$/.test(String(body.requestId || ""))) throw fail("شناسه درخواست معتبر نیست.");
+    await db.prepare("DELETE FROM verification_requests WHERE id=?").bind(String(body.requestId)).run();
     return json({ok:true});
   }
   if(path==="/auth/complete-verification"&&method==="POST"){
+    if (!/^[a-f0-9]{36}$/.test(String(body.requestId || ""))) throw fail("درخواست تأیید معتبر نیست.");
     const rec=await db.prepare("SELECT * FROM verification_requests WHERE id=?").bind(String(body.requestId||"")).first();
     if(!rec) throw fail("درخواست پیدا نشد یا قبلاً استفاده شده است.",404);
     if(rec.status!=="approved" && (!/^\d{6}$/.test(String(body.code||""))||String(body.code)!==String(rec.code))) throw fail("کد تأیید اشتباه است یا مدیر هنوز درخواست را تأیید نکرده است.",401);
@@ -152,10 +165,10 @@ async function route(request, env) {
     await db.prepare("DELETE FROM verification_requests WHERE id=?").bind(rec.id).run();
     return sessionResponse({user:userDto(user),state:JSON.parse(user.data||"{}")},{role:"user",uid:user.id},env);
   }
-  if(path==="/auth/admin"&&method==="POST" || path==="/auth/admin-id"&&method==="POST"){
+  if((path==="/auth/admin"||path==="/auth/admin-id")&&method==="POST"){
     if(path==="/auth/admin-id" && (String(body.id)!=="1"||String(body.serial)!=="8168")) throw fail("شناسه یا سریال مدیر نادرست است.",401);
     const stored=await getSetting(db,"admin_password_hash")||env.ADMIN_PASSWORD_HASH;
-    const valid=stored?await passwordMatches(body.password,stored,env.PASSWORD_PEPPER||""):String(body.password||"")===String(env.ADMIN_PASSWORD||"");
+    const valid=stored?await passwordMatches(body.password,stored,env.PASSWORD_PEPPER):String(body.password||"")===String(env.ADMIN_PASSWORD||"");
     if(!valid) throw fail("رمز مدیر اشتباه است.",401);
     if(path==="/auth/admin-id"){
       const admin=await db.prepare("SELECT id FROM app_users WHERE id=1 AND serial='8168' AND locked=0").first();
@@ -214,7 +227,7 @@ async function route(request, env) {
     for(let i=0;i<8;i++){const serial=String(crypto.getRandomValues(new Uint32Array(1))[0]%9000+1000);try{
       const r=await db.prepare("INSERT INTO app_users(serial,first_name,last_name,role,locked,data,created_at,updated_at) VALUES(?,?,?,'user',0,?,?,?)").bind(serial,body.firstName.trim(),body.lastName.trim(),JSON.stringify(data),now(),now()).run();
       const u=await db.prepare("SELECT * FROM app_users WHERE id=?").bind(r.meta.last_row_id).first();return json({user:userDto(u)},201);
-    }catch(e){if(!String(e.message).includes("UNIQUE"))throw e;}}
+    }catch(e){if(!String(e.message).includes("UNIQUE"))throw e;if(i===7)throw fail("نام یا سریال واردشده قبلاً ثبت شده است.",409);}}
     throw fail("ساخت کاربر انجام نشد.",503);
   }
   const userRoute=path.match(/^\/admin\/users\/(\d+)$/);
@@ -230,19 +243,19 @@ async function route(request, env) {
   if(path==="/security/verify-demo"&&method==="POST"||path==="/security/verify-reset"&&method==="POST"){
     await requireSession(request,env);const key=path.includes("demo")?"demo_password_hash":"reset_password_hash";
     const stored=await getSetting(db,key)||env[key.toUpperCase()];
-    if(!stored||!await passwordMatches(body.password||"",stored,env.PASSWORD_PEPPER||""))throw fail("رمز واردشده اشتباه است یا هنوز توسط مدیر تنظیم نشده است.",401);
+    if(!stored||!await passwordMatches(body.password||"",stored,env.PASSWORD_PEPPER))throw fail("رمز واردشده اشتباه است یا هنوز توسط مدیر تنظیم نشده است.",401);
     return json({ok:true});
   }
   if(path==="/admin/passwords"&&method==="POST"){
     await requireSession(request,env,true);
-    for(const key of ["admin","demo","reset"]){if(body[key]===undefined||body[key]==="")continue;if(typeof body[key]!=="string"||body[key].length<8||body[key].length>256)throw fail("هر رمز جدید باید حداقل ۸ نویسه داشته باشد.");await putSetting(db,key+"_password_hash",await passwordHash(body[key],env.PASSWORD_PEPPER||""));}
+    for(const key of ["admin","demo","reset"]){if(body[key]===undefined||body[key]==="")continue;if(typeof body[key]!=="string"||body[key].length<8||body[key].length>256)throw fail("هر رمز جدید باید حداقل ۸ نویسه داشته باشد.");await putSetting(db,key+"_password_hash",await passwordHash(body[key],env.PASSWORD_PEPPER));}
     return json({ok:true});
   }
   return json({error:"مسیر API پیدا نشد."},404);
 }
 export default {
   async fetch(request, env) {
-    if(request.method==="OPTIONS") return new Response(null,{status:204,headers:{ "access-control-allow-origin":new URL(request.url).origin,"access-control-allow-methods":"GET,POST,PUT,PATCH,DELETE,OPTIONS","access-control-allow-headers":"content-type","access-control-allow-credentials":"true","vary":"Origin" }});
+    if(request.method==="OPTIONS") return new Response(null,{status:204,headers:{ "cache-control":"no-store" }});
     try { return await route(request,env); }
     catch(error) { const status=Number(error.status)||500;if(status>=500)console.error("Deutschlernen Worker error:",error);return json({error:status>=500?"خطای داخلی سرور یا پایگاه داده رخ داد.":error.message},status); }
   }
