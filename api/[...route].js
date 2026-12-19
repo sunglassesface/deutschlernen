@@ -1,4 +1,5 @@
-import { createHmac, randomBytes, timingSafeEqual, scryptSync } from 'node:crypto';
+import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
+import { scrypt } from 'scrypt-js';
 
 const COOKIE = 'izin_session';
 const SESSION_MS = 7 * 24 * 60 * 60 * 1000;
@@ -175,10 +176,11 @@ async function db(path, options = {}) {
   }
   throw new Error('Unsupported Redis data operation');
 }
-const hashPassword = password => scryptSync(String(password), env('PASSWORD_PEPPER'), 64).toString('hex');
-function passwordMatches(password, storedHash) {
+const toHex = bytes => Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('');
+const hashPassword = async password => toHex(await scrypt(Buffer.from(String(password)), Buffer.from(env('PASSWORD_PEPPER')), 16384, 8, 1, 64));
+async function passwordMatches(password, storedHash) {
   try {
-    const actual = Buffer.from(hashPassword(password), 'hex');
+    const actual = Buffer.from(await hashPassword(password), 'hex');
     const expected = Buffer.from(String(storedHash || ''), 'hex');
     return actual.length === expected.length && actual.length > 0 && timingSafeEqual(actual, expected);
   } catch { return false; }
@@ -370,7 +372,7 @@ export default async function handler(req, res) {
       if (!account || account.locked) throw fail('حساب مدیر با شناسه و سریال تعیین‌شده پیدا نشد یا غیرفعال است.', 401);
       if (typeof password !== 'string' || password.length < 1 || password.length > 256) throw fail('رمز مدیر را وارد کنید.', 401);
       const stored = await readSetting('admin_password_hash') || process.env.ADMIN_PASSWORD_HASH;
-      const valid = stored ? passwordMatches(password, stored) : constantTimeTextEquals(password, process.env.ADMIN_PASSWORD);
+      const valid = stored ? await passwordMatches(password, stored) : constantTimeTextEquals(password, process.env.ADMIN_PASSWORD);
       if (!valid) throw fail('رمز مدیر اشتباه است.', 401);
       setSession(res, { role: 'admin', uid: 0 });
       return json(res, 200, { user: { id: -1, firstName: 'Administrator', lastName: '', role: 'admin' }, state: {} });
@@ -551,7 +553,7 @@ export default async function handler(req, res) {
     if (path === '/security/verify-demo' && req.method === 'POST') {
       await requireSession(req);
       const stored = await readSetting('demo_password_hash') || process.env.DEMO_PASSWORD_HASH;
-      if (!stored || !passwordMatches(req.body?.password || '', stored)) throw fail('رمز دمو اشتباه است یا هنوز توسط مدیر تنظیم نشده است.', 401);
+      if (!stored || !(await passwordMatches(req.body?.password || '', stored))) throw fail('رمز دمو اشتباه است یا هنوز توسط مدیر تنظیم نشده است.', 401);
       return json(res, 200, { ok: true });
     }
 
@@ -568,7 +570,7 @@ export default async function handler(req, res) {
       for (const key of ['admin', 'demo', 'reset']) {
         if (config[key] === undefined || config[key] === '') continue;
         if (typeof config[key] !== 'string' || config[key].length < 8 || config[key].length > 256) throw fail('هر رمز جدید باید حداقل ۸ نویسه داشته باشد.');
-        await writeSetting(`${key}_password_hash`, hashPassword(config[key]));
+        await writeSetting(`${key}_password_hash`, await hashPassword(config[key]));
       }
       return json(res, 200, { ok: true });
     }
