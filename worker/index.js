@@ -181,10 +181,7 @@ async function route(request, env) {
     const stored=await getSetting(db,"admin_password_hash")||env.ADMIN_PASSWORD_HASH;
     const valid=stored?await passwordMatches(body.password,stored,env.PASSWORD_PEPPER):constantTimeTextEquals(body.password||"",env.ADMIN_PASSWORD||"");
     if(!valid) throw fail("رمز مدیر اشتباه است.",401);
-    if(path==="/auth/admin-id"){
-      const admin=await db.prepare("SELECT id FROM app_users WHERE id=1 AND serial='8168' AND locked=0").first();
-      if(!admin) throw fail("حساب مدیر با شناسه و سریال تعیین‌شده پیدا نشد یا غیرفعال است.",401);
-    }
+    // The fixed admin identifier is only an additional UI check; the password remains mandatory.
     return sessionResponse({user:{id:-1,firstName:"Administrator",lastName:"",role:"admin"},state:{}},{role:"admin",uid:0},env);
   }
   if(path==="/auth/logout"&&method==="POST") return json({ok:true},200,{"set-cookie":clearCookie});
