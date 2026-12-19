@@ -1,0 +1,31 @@
+name: Worker validation
+
+on:
+  push:
+    branches:
+      - migration/d1-storage
+    paths:
+      - "worker/**"
+      - "api/**"
+      - "package.json"
+      - ".github/workflows/worker-check.yml"
+  pull_request:
+    paths:
+      - "worker/**"
+      - "api/**"
+      - "package.json"
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Check JavaScript syntax
+        run: |
+          node --check worker/index.js
+          node --check 'api/[...route].js'
+      - name: Validate D1 schema with SQLite
+        run: python -c "import sqlite3,pathlib; db=sqlite3.connect(':memory:'); db.executescript(pathlib.Path('worker/schema.sql').read_text()); print('D1 schema OK')"
