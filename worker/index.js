@@ -244,7 +244,7 @@ async function route(request, env) {
       sets.push("serial=?");vals.push(String(body.serial));
     }
     if(body.newId!==undefined){
-      if(!/^\\d+$/.test(String(body.newId))||!Number.isSafeInteger(Number(body.newId))||Number(body.newId)<=0)throw fail("شناسه جدید معتبر نیست.");
+      if(!/^\d+$/.test(String(body.newId))||!Number.isSafeInteger(Number(body.newId))||Number(body.newId)<=0)throw fail("شناسه جدید معتبر نیست.");
       const duplicate=await db.prepare("SELECT id FROM app_users WHERE id=? AND id<>?").bind(Number(body.newId),id).first();
       if(duplicate)throw fail("این شناسه قبلاً استفاده شده است.",409);
       sets.push("id=?");vals.push(Number(body.newId));
