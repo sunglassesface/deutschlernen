@@ -1,7 +1,7 @@
 name = "deutschlernen"
 main = "worker.js"
-compatibility_date = "2025-09-01"
-compatibility_flags = ["nodejs_compat", "nodejs_compat_populate_process_env"]
+compatibility_date = "2026-12-19"
+compatibility_flags = ["nodejs_compat"]
 
 [assets]
 directory = "./public"
